@@ -221,6 +221,8 @@ def stabilize_row_image(row_im, cell, lock_head=False, head_ratio=None, neck_y_o
         head_tmpl = np.zeros_like(ref)
         head_tmpl[:neck_y + 1, :] = aligned[0][:neck_y + 1, :]
         for i in range(1, n):
+            if hs[i] == 0:
+                continue  # Keep missing cells empty for QC.
             bob = bobs[i]
             cur = aligned[i].copy()
             clear_end = max(0, min(cell, neck_y + bob))
@@ -238,7 +240,6 @@ def qc_row(row_im, cell, dir_code, head_ratio=None):
     arr = np.array(row_im.convert("RGBA"))
     m = measure_strip_qc(arr, cell, neck_rel=head_ratio)
     m["dir"] = dir_code
-    m["headCxWobblePx"] = m["torsoCxWobblePx"]
     return m
 
 
@@ -325,7 +326,8 @@ def assemble_sheet(perspective, archetype, input_dir, prefix, output_path, patte
 
     total_clips = sum(r["clipFrames"] for r in row_reports)
     total_empty = sum(r["emptyFrames"] for r in row_reports)
-    max_wobble = max((r["torsoCxWobblePx"] for r in row_reports), default=0.0)
+    max_head_wobble = max((r["headCxWobblePx"] for r in row_reports), default=0.0)
+    max_torso_wobble = max((r["torsoCxWobblePx"] for r in row_reports), default=0.0)
     max_hat_wobble = max((r["hatTipWobblePx"] for r in row_reports), default=0.0)
     max_boil = max((r["headPixelBoilPct"] for r in row_reports), default=0.0)
     max_neck_shear = max((r["neckShearSpanPx"] for r in row_reports), default=0.0)
@@ -336,7 +338,7 @@ def assemble_sheet(perspective, archetype, input_dir, prefix, output_path, patte
         floating_rows = []
         passed = (total_clips == 0 and total_empty == 0)
     else:
-        passed = (total_clips == 0 and total_empty == 0 and max_wobble <= 2.0 and len(floating_rows) == 0)
+        passed = (total_clips == 0 and total_empty == 0 and max_torso_wobble <= 2.0 and len(floating_rows) == 0)
     hints = []
     if floating_rows:
         hints.append(f"FLOATING_FOOT alert on {floating_rows}: heel strike moved UP instead of DOWN. Avoid --sym-bob or use 1-shot 2x4 ref2 cards.")
@@ -367,7 +369,8 @@ def assemble_sheet(perspective, archetype, input_dir, prefix, output_path, patte
             "floatingFootRows": floating_rows,
             "maxBobSpanPx": max_bob,
             "maxNeckShearPx": max_neck_shear,
-            "maxHeadCxWobblePx": max_wobble,
+            "maxHeadCxWobblePx": max_head_wobble,
+            "maxTorsoCxWobblePx": max_torso_wobble,
             "maxHatTipWobblePx": max_hat_wobble,
             "maxHeadPixelBoilPct": max_boil,
             "hint": hint,

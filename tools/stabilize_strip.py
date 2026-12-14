@@ -49,20 +49,24 @@ def measure_strip_qc(arr, cell, neck_rel=None):
     if neck_rel is None:
         neck_rel = ARCH_HEAD_RATIO.get(cell, 0.40)
     n = arr.shape[1] // cell
-    frames = [arr[:, i * cell:(i + 1) * cell] for i in range(n)]
+    visible_frames = []
 
     y0s, y1s, hs = [], [], []
     tip_xs, head_ws, torso_cxs, head_cxs, foot_spans = [], [], [], [], []
     clips, empties = 0, 0
 
-    for fr in frames:
+    for i in range(n):
+        fr = arr[:, i * cell:(i + 1) * cell]
         a = fr[..., 3] > 0
         ys, xs = np.where(a)
         if len(ys) == 0:
             empties += 1
+            y0s.append(None)
+            y1s.append(None)
             continue
         y0, y1, x0, x1 = int(ys.min()), int(ys.max()), int(xs.min()), int(xs.max())
         h = y1 - y0 + 1
+        visible_frames.append((fr, y0))
         y0s.append(y0); y1s.append(y1); hs.append(h)
         if y0 == 0 or y1 == cell - 1 or x0 == 0 or x1 == cell - 1:
             clips += 1
@@ -85,17 +89,15 @@ def measure_strip_qc(arr, cell, neck_rel=None):
         fxs = np.where(foot_rows.any(axis=0))[0]
         foot_spans.append(int(fxs.max() - fxs.min() + 1) if len(fxs) else 0)
 
-    # Bob-compensated head+hat pixel boiling percentage vs Frame 1
+    # Bob-compensated head+hat pixel boiling percentage vs the first visible frame
     boil_pcts = []
-    if len(y0s) >= 2:
-        ref = frames[0]
-        ref_y0 = y0s[0]
+    if len(visible_frames) >= 2:
+        ref, ref_y0 = visible_frames[0]
         ref_h = hs[0]
         band_h = max(4, int(round(ref_h * neck_rel)))
         ref_patch = ref[ref_y0:min(cell, ref_y0 + band_h), :]
-        for idx in range(1, len(frames)):
-            fy0 = y0s[idx]
-            cur_patch = frames[idx][fy0:min(cell, fy0 + band_h), :]
+        for frame, fy0 in visible_frames[1:]:
+            cur_patch = frame[fy0:min(cell, fy0 + band_h), :]
             mh = min(ref_patch.shape[0], cur_patch.shape[0])
             rp = ref_patch[:mh]
             cp = cur_patch[:mh]
@@ -107,10 +109,12 @@ def measure_strip_qc(arr, cell, neck_rel=None):
                 boil_pcts.append(float(changed.sum() / union.sum() * 100.0))
 
     # Gait physics & foot planting metrics (8-frame walk/run cycles)
-    f4_to_f5 = int(y1s[4] - y1s[3]) if len(y1s) == 8 else None
-    f8_to_f1 = int(y1s[0] - y1s[7]) if len(y1s) == 8 else None
-    floating_foot = bool(len(y1s) == 8 and (f4_to_f5 < 0 or f8_to_f1 < 0))
-    bob_span = int(max(y0s) - min(y0s)) if len(y0s) >= 2 else 0
+    complete_cycle = n == 8 and not empties
+    f4_to_f5 = int(y1s[4] - y1s[3]) if complete_cycle else None
+    f8_to_f1 = int(y1s[0] - y1s[7]) if complete_cycle else None
+    floating_foot = bool(complete_cycle and (f4_to_f5 < 0 or f8_to_f1 < 0))
+    tops = [y for y in y0s if y is not None]
+    bob_span = max(tops) - min(tops) if tops else 0
     bh_diffs = [t - h for t, h in zip(torso_cxs, head_cxs)]
     neck_shear = round(float(max(bh_diffs) - min(bh_diffs)), 2) if len(bh_diffs) >= 2 else 0.0
 
@@ -131,6 +135,7 @@ def measure_strip_qc(arr, cell, neck_rel=None):
         "maxFootSpanPx": max(foot_spans) if foot_spans else 0,
         "hatTipWobblePx": round(max(tip_xs) - min(tip_xs), 2) if len(tip_xs) >= 2 else 0.0,
         "headWidthJitterPx": int(max(head_ws) - min(head_ws)) if len(head_ws) >= 2 else 0,
+        "headCxWobblePx": round(max(head_cxs) - min(head_cxs), 2) if len(head_cxs) >= 2 else 0.0,
         "torsoCxWobblePx": round(max(torso_cxs) - min(torso_cxs), 2) if len(torso_cxs) >= 2 else 0.0,
         "headPixelBoilPct": round(float(np.mean(boil_pcts)), 2) if boil_pcts else 0.0,
     }
@@ -275,13 +280,13 @@ def stabilize_strip(in_path, out_path, lock_head=False, neck_y_override=None, he
 
     # Step 3: Optional Rigid Head+Hat Lock (Recommended ONLY for 32x32/48x48 oversized hats; OFF by default on studio_64+!)
     neck_y = None
-    if lock_head:
+    if lock_head and h_ref:
         neck_y = neck_y_override if neck_y_override is not None else auto_detect_neck_y(aligned, [y0_ref + b for b in bobs], h_ref, default_ratio=head_ratio)
         head_tmpl = np.zeros_like(ref)
         head_tmpl[:neck_y + 1, :] = aligned[ref_frame][:neck_y + 1, :]
 
         for i in range(n):
-            if i == ref_frame:
+            if i == ref_frame or not hs[i]:
                 continue
             bob = bobs[i]
             cur = aligned[i].copy()
